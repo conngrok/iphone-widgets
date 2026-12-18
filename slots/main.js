@@ -1,93 +1,155 @@
-// Grok Widget module: Christmas Countdown (generic, no personal data).
+// Grok Widget module: 1 April Monochrome Dot Countdown (no personal data).
 const SETTINGS = {
-  title: "Christmas",
-  month: 12, // 1-12
-  day: 25,
-  symbol: "gift.fill",
-  todayText: "Merry Christmas! 🎄",
+  title: "1 APRIL",
+  subtitleDate: "1 Apr 2027",
+  startDate: "2026-12-18",
+  targetDate: "2027-04-01",
+  arrivedText: "It's 1 April",
 };
 
-function nextTarget(now) {
-  let t = new Date(now.getFullYear(), SETTINGS.month - 1, SETTINGS.day);
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (t < today) t = new Date(now.getFullYear() + 1, SETTINGS.month - 1, SETTINGS.day);
-  return t;
+function parseYMD(ymd) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return Date.UTC(y, m - 1, d);
 }
 
-function daysBetween(a, b) {
-  const ua = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
-  const ub = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
-  return Math.round((ub - ua) / 86400000);
+function todayUTC(now) {
+  return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+}
+
+function computeProgress(now) {
+  const start = parseYMD(SETTINGS.startDate);
+  const target = parseYMD(SETTINGS.targetDate);
+  const today = todayUTC(now);
+  const totalDays = Math.max(1, Math.round((target - start) / 86400000));
+  const rawRemaining = Math.round((target - today) / 86400000);
+  const remaining = Math.max(0, Math.min(totalDays, rawRemaining));
+  const elapsed = totalDays - remaining;
+  return { totalDays, remaining, elapsed, rawRemaining };
+}
+
+// Opacity for dot index i (0 .. totalDays - 1).
+// Remaining days (from index `elapsed` to end) are bright white.
+// Passed days (0 .. elapsed - 1) fade away smoothly: recent days dim, older days ghostly.
+function dotAlpha(index, elapsed) {
+  if (index >= elapsed) return 1.0;
+  const age = elapsed - index; // 1 = most recently faded, 2 = day before, etc.
+  if (age === 1) return 0.30;
+  if (age === 2) return 0.18;
+  return 0.09;
+}
+
+function renderDotGrid(totalDays, elapsed, cols, width, height) {
+  const rows = Math.ceil(totalDays / cols);
+  const ctx = new DrawContext();
+  ctx.size = new Size(width, height);
+  ctx.opaque = false;
+  ctx.respectScreenScale = true;
+
+  const cellW = width / cols;
+  const cellH = height / rows;
+  const dotSize = Math.min(cellW, cellH) * 0.58;
+  const offsetX = (cellW - dotSize) / 2;
+  const offsetY = (cellH - dotSize) / 2;
+
+  for (let i = 0; i < totalDays; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const x = col * cellW + offsetX;
+    const y = row * cellH + offsetY;
+    const alpha = dotAlpha(i, elapsed);
+    ctx.setFillColor(new Color("#FFFFFF", alpha));
+    ctx.fillEllipse(new Rect(x, y, dotSize, dotSize));
+  }
+  return ctx.getImage();
 }
 
 async function run() {
   const now = new Date();
-  const target = nextTarget(now);
-  const days = daysBetween(now, target);
+  const { totalDays, remaining, elapsed, rawRemaining } = computeProgress(now);
   const family = config.widgetFamily || "medium";
+  const isSmall = family === "small";
 
   const w = new ListWidget();
   const g = new LinearGradient();
-  g.colors = [new Color("#7a1020"), new Color("#0f3d2a")];
+  g.colors = [new Color("#09090B"), new Color("#17171B")];
   g.locations = [0, 1];
   g.startPoint = new Point(0, 0);
   g.endPoint = new Point(1, 1);
   w.backgroundGradient = g;
-  w.setPadding(14, 16, 14, 16);
-  const white = Color.white();
-  const soft = new Color("#ffffff", 0.75);
+  w.setPadding(isSmall ? 12 : 14, isSmall ? 12 : 16, isSmall ? 12 : 14, isSmall ? 12 : 16);
 
+  const white = new Color("#FFFFFF");
+  const muted = new Color("#FFFFFF", 0.55);
+  const subtle = new Color("#FFFFFF", 0.35);
+
+  // Header row
   const head = w.addStack();
   head.centerAlignContent();
-  const icon = head.addImage(SFSymbol.named(SETTINGS.symbol).image);
-  icon.imageSize = new Size(16, 16);
-  icon.tintColor = new Color("#ffd166");
-  head.addSpacer(6);
-  const ht = head.addText(SETTINGS.title.toUpperCase());
-  ht.font = Font.semiboldSystemFont(12);
-  ht.textColor = soft;
-  head.addSpacer();
-  if (family !== "small") {
-    const df = new DateFormatter();
-    df.dateFormat = "EEE d MMM yyyy";
-    const dt = head.addText(df.string(target));
-    dt.font = Font.mediumSystemFont(12);
-    dt.textColor = soft;
-  }
 
-  w.addSpacer();
-
-  if (days === 0) {
-    const t = w.addText(SETTINGS.todayText);
-    t.font = Font.boldSystemFont(family === "small" ? 20 : 28);
-    t.textColor = white;
-    t.minimumScaleFactor = 0.5;
+  if (rawRemaining <= 0) {
+    const done = head.addText(SETTINGS.arrivedText);
+    done.font = Font.boldSystemFont(isSmall ? 18 : 26);
+    done.textColor = white;
   } else {
-    const row = w.addStack();
-    row.bottomAlignContent();
-    const n = row.addText(String(days));
-    n.font = Font.boldRoundedSystemFont(family === "small" ? 46 : 58);
-    n.textColor = white;
-    row.addSpacer(8);
-    const lbl = row.addText(days === 1 ? "sleep to go!" : (family === "small" ? "days" : "sleeps to go"));
-    lbl.font = Font.semiboldSystemFont(family === "small" ? 14 : 18);
-    lbl.textColor = soft;
-    if (family !== "small") {
-      w.addSpacer(4);
-      const weeks = Math.floor(days / 7), rem = days % 7;
-      const sub = w.addText(weeks > 0 ? `${weeks} week${weeks > 1 ? "s" : ""}${rem ? ` and ${rem} day${rem > 1 ? "s" : ""}` : ""}` : `${days} day${days > 1 ? "s" : ""} left`);
-      sub.font = Font.mediumSystemFont(13);
-      sub.textColor = soft;
-    }
+    const left = head.addStack();
+    left.bottomAlignContent();
+    const num = left.addText(String(remaining));
+    num.font = Font.boldRoundedSystemFont(isSmall ? 30 : 38);
+    num.textColor = white;
+    left.addSpacer(6);
+    const unit = left.addText(remaining === 1 ? "day" : "days");
+    unit.font = Font.mediumSystemFont(isSmall ? 13 : 15);
+    unit.textColor = muted;
   }
 
-  w.addSpacer();
+  head.addSpacer();
+
+  if (!isSmall) {
+    const right = head.addStack();
+    right.layoutVertically();
+    const tRow = right.addStack();
+    tRow.addSpacer();
+    const title = tRow.addText(SETTINGS.title);
+    title.font = Font.semiboldSystemFont(13);
+    title.textColor = white;
+
+    const sRow = right.addStack();
+    sRow.addSpacer();
+    const weeks = Math.floor(remaining / 7);
+    const remDays = remaining % 7;
+    const subStr = rawRemaining <= 0
+      ? SETTINGS.subtitleDate
+      : (weeks > 0 ? `${weeks}w ${remDays}d · ${SETTINGS.subtitleDate}` : SETTINGS.subtitleDate);
+    const sub = sRow.addText(subStr);
+    sub.font = Font.mediumSystemFont(11);
+    sub.textColor = subtle;
+  }
+
+  w.addSpacer(isSmall ? 8 : 10);
+
+  // Dot matrix: 26x4 = 104 exact dots on medium/large, 13x8 = 104 exact dots on small.
+  const cols = isSmall ? 13 : 26;
+  const gridW = isSmall ? 132 : 298;
+  const gridH = isSmall ? 78 : 54;
+  const img = renderDotGrid(totalDays, elapsed, cols, gridW, gridH);
+  const imgEl = w.addImage(img);
+  imgEl.imageSize = new Size(gridW, gridH);
+  imgEl.centerAlignImage();
+
+  if (isSmall) {
+    w.addSpacer(4);
+    const foot = w.addText(SETTINGS.title);
+    foot.font = Font.semiboldSystemFont(10);
+    foot.textColor = subtle;
+    foot.centerAlignText();
+  }
+
   w.refreshAfterDate = new Date(Date.now() + 15 * 60 * 1000);
 
   if (config.runsInWidget) Script.setWidget(w);
-  else if (family === "small") await w.presentSmall();
+  else if (isSmall) await w.presentSmall();
   else await w.presentMedium();
   Script.complete();
 }
 
-module.exports = { run, _test: { nextTarget, daysBetween } };
+module.exports = { run, _test: { computeProgress, dotAlpha } };
