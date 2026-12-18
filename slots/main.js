@@ -82,8 +82,7 @@ async function run() {
   }
 
   w.addSpacer();
-  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 1);
-  w.refreshAfterDate = tomorrow;
+  w.refreshAfterDate = new Date(Date.now() + 15 * 60 * 1000);
 
   if (config.runsInWidget) Script.setWidget(w);
   else if (family === "small") await w.presentSmall();
