@@ -1,4 +1,10 @@
-// Grok Widget module: FamilyWall calendar (Large) — DRAFT, not published.
+// Grok Widget module: FamilyWall calendar (Large) with per-person colours.
+// Calendar links and person colour rules are stored ONLY in this iPhone's
+// Keychain. The links, names, rules and events stay on the phone; nothing
+// personal is in this file or on GitHub. Works offline from saved copies.
+// Privacy-safe fallback: until a link is saved, it shows the iPhone's own
+// subscribed FamilyWall calendar if there is one, otherwise the iPhone
+// "Family" calendar, using each event's own calendar colour.
 // Reads the private FamilyWall iCal (ICS) link ONLY from this iPhone's Keychain
 // ("grok_familycal_url"). The link and all events stay on the phone; nothing
 // personal is in this file or on GitHub. Works offline from the last saved copy.
@@ -7,7 +13,9 @@
 // iPhone "Family" calendar exactly as before.
 
 const SETTINGS = {
-  keychainKey: "grok_familycal_url",
+  keychainKey: "grok_familycal_url",        // legacy single link (still read)
+  feedsKey: "grok_familycal_feeds",         // JSON list of {url, color}
+  rulesKey: "grok_familycal_colors",        // text lines: keyword=colour
   cacheFile: "grok-familycal-cache.ics",
   title: "FAMILYWALL",
   lookaheadDays: 14,
@@ -128,7 +136,8 @@ function parseICS(text, defaultTz) {
   const lines = unfold(text);
   const events = [];
   let cur = null, depth = 0, inVEvent = false;
-  let calName = null, calTz = null, inVTimezone = false;
+  let calName = null, calTz = null, calColor = null, inVTimezone = false;
+  const calProps = {};
   for (const raw of lines) {
     const line = raw.trim();
     if (!line) continue;
@@ -163,13 +172,26 @@ function parseICS(text, defaultTz) {
         case "RECURRENCE-ID": cur.recurrenceId = parseICSDate(p, defaultTz); break;
         case "STATUS": cur.status = p.value.toUpperCase(); break;
         case "UID": cur.uid = p.value; break;
+        case "DESCRIPTION": cur.description = unescapeText(p.value); break;
+        case "CATEGORIES": cur.categories = (cur.categories || []).concat(splitList(p.value).map(unescapeText)); break;
+        case "ATTENDEE": cur.attendees = (cur.attendees || []).concat([personName(p)]); break;
+        case "ORGANIZER": cur.organizer = personName(p); break;
+        default:
+          if (/COLOU?R/i.test(p.name)) { const c = parseColor(p.value); if (c && !cur.color) cur.color = c; cur.colorRaw = cur.colorRaw || (p.name + "=" + p.value.trim()); }
+          if (/^(X-|CATEGORIES|ATTENDEE|ORGANIZER|COLOR)/.test(p.name)) {
+            cur.tags = cur.tags || {};
+            const label = p.name + (p.params.CN ? ";CN" : "");
+            (cur.tags[label] = cur.tags[label] || []).push(p.name === "ATTENDEE" || p.name === "ORGANIZER" ? personName(p) : unescapeText(p.value));
+          }
       }
     } else if (!inVTimezone) {
       if (p.name === "X-WR-CALNAME") calName = unescapeText(p.value);
       if (p.name === "X-WR-TIMEZONE") calTz = p.value;
+      if (/COLOU?R/i.test(p.name)) { const c = parseColor(p.value); if (c && !calColor) calColor = c; }
+      if (/^(X-|COLOR|NAME)/.test(p.name)) (calProps[p.name] = calProps[p.name] || []).push(unescapeText(p.value));
     }
   }
-  return { events, calName, calTz, isCalendar: /BEGIN:VCALENDAR/i.test(text) };
+  return { events, calName, calTz, calColor, calProps, isCalendar: /BEGIN:VCALENDAR/i.test(text) };
 }
 
 // ---------------------------------------------------------------- recurrence
@@ -209,7 +231,11 @@ function expandEvent(ev, overrides, winStart, winEnd, defaultTz) {
     } else {
       e = new Date(s.getTime() + durMs);
     }
-    return { title: ev.summary || "Untitled event", location: ev.location || "", startDate: s, endDate: e, isAllDay: allDay };
+    return {
+      title: ev.summary || "Untitled event", location: ev.location || "", startDate: s, endDate: e, isAllDay: allDay,
+      description: ev.description || "", categories: ev.categories || [], attendees: ev.attendees || [],
+      organizer: ev.organizer || "", icsColor: ev.color || null, colorRaw: ev.colorRaw || null, tags: ev.tags || {},
+    };
   };
   const overlaps = (o) => (o.isAllDay ? o.endDate >= winStart : o.endDate > winStart) && o.startDate <= winEnd;
 
@@ -341,6 +367,142 @@ function occurrences(parsed, winStart, winEnd) {
   return out;
 }
 
+
+// ---------------------------------------------------------------- colours
+const CSS_COLORS = {
+  black: "#000000", silver: "#C0C0C0", gray: "#808080", grey: "#808080", white: "#FFFFFF", maroon: "#800000",
+  red: "#FF3B30", purple: "#AF52DE", fuchsia: "#FF00FF", magenta: "#FF00FF", green: "#34C759", lime: "#32D74B",
+  olive: "#808000", yellow: "#FFD60A", navy: "#000080", blue: "#0A84FF", teal: "#30B0C7", aqua: "#00FFFF", cyan: "#00FFFF",
+  orange: "#FF9F0A", pink: "#FF2D92", hotpink: "#FF69B4", deeppink: "#FF1493", violet: "#EE82EE", indigo: "#5856D6",
+  gold: "#FFD700", brown: "#A2845E", coral: "#FF7F50", salmon: "#FA8072", crimson: "#DC143C",
+  turquoise: "#40E0D0", skyblue: "#87CEEB", royalblue: "#4169E1", lavender: "#B57EDC", plum: "#DDA0DD", orchid: "#DA70D6",
+  khaki: "#F0E68C", chocolate: "#D2691E", darkgreen: "#006400", darkblue: "#00008B",
+  lightblue: "#ADD8E6", lightgreen: "#90EE90", lightgray: "#D3D3D3", darkgray: "#A9A9A9",
+};
+// Swatch names some calendar apps use.
+const SWATCH_COLORS = { blueberry: "#5484ED", basil: "#0B8043", sage: "#33B679", grape: "#8E24AA", flamingo: "#E67C73",
+  banana: "#F6BF26", tangerine: "#F4511E", peacock: "#039BE5", graphite: "#616161", tomato: "#D50000" };
+// Distinct, readable-on-black colours for automatic per-person colouring.
+const AUTO_PALETTE = ["#0A84FF", "#BF5AF2", "#30D158", "#FFD60A", "#FF9F0A", "#64D2FF", "#FF375F", "#AC8E68", "#5E5CE6", "#66D4CF", "#FF6482", "#D0FD3E"];
+
+function parseColor(v) {
+  let s = String(v || "").trim().toLowerCase();
+  if (!s) return null;
+  let m = s.match(/^#?([0-9a-f]{6})([0-9a-f]{2})?$/);
+  if (m) return "#" + m[1].toUpperCase();
+  m = s.match(/^#([0-9a-f]{3})$/);
+  if (m) return "#" + m[1].split("").map((c) => c + c).join("").toUpperCase();
+  m = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+  if (m) return "#" + [m[1], m[2], m[3]].map((x) => Math.min(255, +x).toString(16).padStart(2, "0")).join("").toUpperCase();
+  s = s.replace(/[\s_-]+/g, "");
+  return CSS_COLORS[s] || SWATCH_COLORS[s] || null;
+}
+
+function splitList(v) {
+  const out = []; let cur = "";
+  for (let i = 0; i < v.length; i++) {
+    if (v[i] === "\\" && i + 1 < v.length) { cur += v[i] + v[i + 1]; i++; }
+    else if (v[i] === ",") { out.push(cur.trim()); cur = ""; }
+    else cur += v[i];
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+function personName(p) {
+  if (p.params.CN) return unescapeText(p.params.CN).trim();
+  return unescapeText(p.value).replace(/^mailto:/i, "").trim();
+}
+
+// Rules text: one per line (or separated by ;): keyword=colour or keyword: colour
+function parseRules(text) {
+  const rules = [];
+  for (const line of String(text || "").split(/[\n;]+/)) {
+    const m = line.match(/^\s*(.+?)\s*[=:]\s*(.+?)\s*$/);
+    if (!m) continue;
+    const c = parseColor(m[2]);
+    if (c && m[1]) rules.push({ keyword: m[1].toLowerCase(), color: c });
+  }
+  return rules;
+}
+function eventHaystack(ev) {
+  return [ev.title, ev.description, (ev.categories || []).join(" "), (ev.attendees || []).join(" "), ev.organizer]
+    .filter(Boolean).join(" \n ").toLowerCase();
+}
+function ruleColor(ev, rules) {
+  const hay = eventHaystack(ev);
+  for (const r of rules || []) {
+    const kw = r.keyword.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
+    try {
+      if (new RegExp("(^|[^\\p{L}\\p{N}])" + kw + "($|[^\\p{L}\\p{N}])", "u").test(hay)) return r.color;
+    } catch (e) {
+      if (hay.includes(r.keyword)) return r.color;
+    }
+  }
+  return null;
+}
+function identityKey(ev) {
+  const people = (ev.attendees || []).map((x) => x.toLowerCase().trim()).filter(Boolean).sort();
+  if (people.length) return "a:" + people.join("|");
+  const cats = (ev.categories || []).map((x) => x.toLowerCase().trim()).filter(Boolean).sort();
+  if (cats.length) return "c:" + cats.join("|");
+  return null;
+}
+function hashColor(key) {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return AUTO_PALETTE[h % AUTO_PALETTE.length];
+}
+
+// feeds: [{ events, feedColor, calColor }]
+function assignColors(feeds, rules) {
+  for (const f of feeds) {
+    const cols = new Set(f.events.map((e) => e.icsColor || ""));
+    // One ICS colour for every event = the calendar's colour, not a person's.
+    f.uniformIcs = cols.size <= 1;
+  }
+  const multi = feeds.length > 1;
+  for (let fi = 0; fi < feeds.length; fi++) {
+    const f = feeds[fi];
+    for (const ev of f.events) {
+      let c = ruleColor(ev, rules);
+      if (!c && ev.icsColor && !f.uniformIcs) c = ev.icsColor;
+      if (!c && f.feedColor) c = f.feedColor;
+      if (!c) { const k = identityKey(ev); if (k) c = hashColor(k); }
+      if (!c && multi) c = f.calColor || AUTO_PALETTE[fi % AUTO_PALETTE.length];
+      if (!c && ev.icsColor) c = ev.icsColor;
+      ev.colorHex = c || null;
+    }
+  }
+}
+
+function inspectFeeds(texts) {
+  const lines = [];
+  texts.forEach((text, i) => {
+    const parsed = parseICS(text, SETTINGS.defaultTimeZone);
+    lines.push("Feed " + (i + 1) + ": " + parsed.events.length + " events" + (parsed.calName ? " · " + parsed.calName : ""));
+    const cal = Object.keys(parsed.calProps || {});
+    if (cal.length) lines.push("  Calendar tags: " + cal.map((k) => k + "=" + parsed.calProps[k][0]).join(", "));
+    const counts = {};
+    const add = (k, v) => { counts[k] = counts[k] || {}; const key = String(v).slice(0, 60); counts[k][key] = (counts[k][key] || 0) + 1; };
+    for (const e of parsed.events) {
+      for (const a of e.attendees || []) add("ATTENDEE", a);
+      if (e.organizer) add("ORGANIZER", e.organizer);
+      for (const c of e.categories || []) add("CATEGORIES", c);
+      if (e.colorRaw) add("COLOUR", e.colorRaw);
+      for (const k of Object.keys(e.tags || {})) if (/^X-/.test(k)) for (const v of e.tags[k]) add(k, v);
+    }
+    const keys = Object.keys(counts);
+    if (!keys.length) lines.push("  No attendee, category, colour or X- tags found.");
+    for (const k of keys) {
+      const vals = Object.entries(counts[k]).sort((a, b) => b[1] - a[1]).slice(0, 12);
+      lines.push("  " + k + ": " + vals.map(([v, n]) => v + " (" + n + ")").join(", "));
+    }
+    const noTags = parsed.events.filter((e) => !(e.attendees || []).length && !(e.categories || []).length && !e.colorRaw).length;
+    lines.push("  Events without attendee/category/colour tags: " + noTags);
+  });
+  return lines.join("\n");
+}
+
 // ---------------------------------------------------------------- grouping (same as before)
 function prepareGroups(events, now, maxEvents) {
   const todayStart = startOfDay(now);
@@ -379,6 +541,7 @@ function fromCalendarEvent(ev) {
   return {
     title: ev.title, location: ev.location || "", startDate: ev.startDate, endDate: ev.endDate,
     isAllDay: ev.isAllDay, color: ev.calendar && ev.calendar.color ? ev.calendar.color : null,
+    description: ev.notes || "", categories: [], attendees: [], organizer: "",
   };
 }
 
@@ -396,33 +559,170 @@ async function fetchICS(url) {
   if (status !== 200 || !/BEGIN:VCALENDAR/i.test(text)) throw new Error("bad feed");
   return text;
 }
-async function setupPrompt() {
-  const has = Keychain.contains(SETTINGS.keychainKey);
-  const a = new Alert();
-  a.title = "FamilyWall calendar link";
-  a.message = "In the FamilyWall app: Calendar → gear icon (top right) → tap your main calendar → Generate iCal URL → tap the link to copy it. Then paste it here.\n\nThe link is saved only in this iPhone's Keychain." + (has ? "\n\nA link is already saved." : "");
-  a.addTextField("https://… or webcal://…", has ? "" : (Pasteboard.paste() || "").trim().match(/^(https?|webcal):\/\//i) ? Pasteboard.paste().trim() : "");
-  a.addAction(has ? "Save new link" : "Save link");
-  if (has) a.addDestructiveAction("Remove saved link");
-  a.addCancelAction("Cancel");
-  const choice = await a.presentAlert();
-  if (choice === -1) return null;
-  if (has && choice === 1) { Keychain.remove(SETTINGS.keychainKey); return "removed"; }
-  const url = normalizeUrl(a.textFieldValue(0));
-  if (!/^https:\/\//i.test(url)) {
-    const e = new Alert(); e.title = "That doesn't look like a calendar link"; e.message = "Please paste the full iCal link starting with https:// or webcal://."; e.addAction("OK"); await e.presentAlert();
-    return null;
+function cachePathFor(i) {
+  const fm = FileManager.local();
+  return fm.joinPath(fm.cacheDirectory(), i === 0 ? SETTINGS.cacheFile : "grok-familycal-cache-" + i + ".ics");
+}
+function loadFeeds() {
+  let feeds = [];
+  try {
+    if (Keychain.contains(SETTINGS.feedsKey)) {
+      const arr = JSON.parse(Keychain.get(SETTINGS.feedsKey));
+      if (Array.isArray(arr)) feeds = arr.filter((f) => f && f.url).map((f) => ({ url: normalizeUrl(f.url), color: f.color || null }));
+    }
+  } catch (e) {}
+  if (!feeds.length) {
+    try { if (Keychain.contains(SETTINGS.keychainKey)) feeds = [{ url: normalizeUrl(Keychain.get(SETTINGS.keychainKey)), color: null }]; } catch (e) {}
   }
+  return feeds;
+}
+function saveFeeds(feeds) {
+  if (feeds.length) {
+    Keychain.set(SETTINGS.feedsKey, JSON.stringify(feeds));
+    Keychain.set(SETTINGS.keychainKey, feeds[0].url); // keep legacy key in sync
+  } else {
+    if (Keychain.contains(SETTINGS.feedsKey)) Keychain.remove(SETTINGS.feedsKey);
+    if (Keychain.contains(SETTINGS.keychainKey)) Keychain.remove(SETTINGS.keychainKey);
+  }
+}
+function loadRulesText() {
+  try { return Keychain.contains(SETTINGS.rulesKey) ? Keychain.get(SETTINGS.rulesKey) : ""; } catch (e) { return ""; }
+}
+async function say(title, message) { const a = new Alert(); a.title = title; a.message = message; a.addAction("OK"); await a.presentAlert(); }
+function clipLink() {
+  try { const c = (Pasteboard.paste() || "").trim(); return /^(https?|webcal):\/\//i.test(c) ? c : ""; } catch (e) { return ""; }
+}
+
+async function addLinkPrompt() {
+  const feeds = loadFeeds();
+  const a = new Alert();
+  a.title = feeds.length ? "Add another calendar link" : "FamilyWall calendar link";
+  a.message = "In the FamilyWall app: Calendar → gear icon (top right) → tap a calendar → Generate iCal URL → tap the link to copy it. Then paste it here." +
+    (feeds.length ? "\n\nIf you have a separate FamilyWall calendar (and link) for each person, add each one with that person's colour." : "") +
+    "\n\nLinks are saved only in this iPhone's Keychain.";
+  a.addTextField("https://… or webcal://…", clipLink());
+  if (feeds.length) a.addTextField("Colour for this link (optional), e.g. blue or #0A84FF", "");
+  a.addAction("Save link");
+  a.addCancelAction("Cancel");
+  if ((await a.presentAlert()) === -1) return;
+  const url = normalizeUrl(a.textFieldValue(0));
+  const colorText = feeds.length ? a.textFieldValue(1).trim() : "";
+  const color = colorText ? parseColor(colorText) : null;
+  if (colorText && !color) { await say("Unknown colour", "Try a colour name like blue, purple or green, or a hex code like #0A84FF."); return; }
+  if (feeds.some((f) => f.url === url)) { await say("Already added", "That link is already saved."); return; }
   try {
     const text = await fetchICS(url);
-    Keychain.set(SETTINGS.keychainKey, url);
-    const fm = FileManager.local();
-    fm.writeString(fm.joinPath(fm.cacheDirectory(), SETTINGS.cacheFile), text);
-    const ok = new Alert(); ok.title = "Saved"; ok.message = "Your FamilyWall calendar is connected. The widget will show it from now on."; ok.addAction("OK"); await ok.presentAlert();
-    return "saved";
+    feeds.push({ url, color });
+    saveFeeds(feeds);
+    FileManager.local().writeString(cachePathFor(feeds.length - 1), text);
+    await say("Saved", "Calendar link " + feeds.length + " saved.");
   } catch (err) {
-    const e = new Alert(); e.title = "Couldn't read that calendar"; e.message = "Check the link and your internet connection, then try again."; e.addAction("OK"); await e.presentAlert();
-    return null;
+    await say("Couldn't read that calendar", "Check the link and your internet connection, then try again. The link must start with https:// or webcal://.");
+  }
+}
+
+async function manageLinks() {
+  while (true) {
+    const feeds = loadFeeds();
+    const a = new Alert();
+    a.title = "Calendar links";
+    a.message = feeds.length ? feeds.map((f, i) => (i + 1) + ". Saved link" + (f.color ? " · colour " + f.color : "")).join("\n") : "No links saved yet.";
+    a.addAction(feeds.length ? "Add another link" : "Add link");
+    if (feeds.length > 1) a.addAction("Set a link's colour");
+    if (feeds.length) a.addDestructiveAction(feeds.length > 1 ? "Remove a link" : "Remove saved link");
+    a.addCancelAction("Done");
+    const c = await a.presentAlert();
+    if (c === -1) return;
+    let idx = 0;
+    const addIdx = idx++;
+    const colourIdx = feeds.length > 1 ? idx++ : -1;
+    const removeIdx = feeds.length ? idx++ : -1;
+    if (c === addIdx) { await addLinkPrompt(); continue; }
+    if (c === colourIdx) {
+      const b = new Alert();
+      b.title = "Link colour";
+      b.message = "Which link, and what colour?\n" + feeds.map((f, i) => (i + 1) + ". " + (f.color || "auto")).join("\n");
+      b.addTextField("Link number", "1");
+      b.addTextField("Colour, e.g. blue or #0A84FF (blank = auto)", "");
+      b.addAction("Save");
+      b.addCancelAction("Cancel");
+      if ((await b.presentAlert()) === -1) continue;
+      const n = parseInt(b.textFieldValue(0), 10) - 1;
+      const t = b.textFieldValue(1).trim();
+      if (!(n >= 0 && n < feeds.length)) { await say("No such link", "Enter a link number from the list."); continue; }
+      if (t && !parseColor(t)) { await say("Unknown colour", "Try a colour name or a hex code like #0A84FF."); continue; }
+      feeds[n].color = t ? parseColor(t) : null;
+      saveFeeds(feeds);
+      continue;
+    }
+    if (c === removeIdx) {
+      if (feeds.length === 1) { saveFeeds([]); continue; }
+      const b = new Alert();
+      b.title = "Remove a link";
+      b.message = feeds.map((f, i) => (i + 1) + ". Saved link").join("\n");
+      b.addTextField("Link number", String(feeds.length));
+      b.addDestructiveAction("Remove");
+      b.addCancelAction("Cancel");
+      if ((await b.presentAlert()) === -1) continue;
+      const n = parseInt(b.textFieldValue(0), 10) - 1;
+      if (n >= 0 && n < feeds.length) { feeds.splice(n, 1); saveFeeds(feeds); }
+    }
+  }
+}
+
+async function rulesPrompt() {
+  const a = new Alert();
+  a.title = "Person colours";
+  a.message = "One per line: name or word = colour.\nFor example:\nName = blue\nOther name = purple\nBirthday = green\n\nThe word is matched in each event's title, notes, categories and attendees. Colours can be names or hex codes like #0A84FF.\n\nSaved only in this iPhone's Keychain.";
+  a.addTextField("Name = colour", loadRulesText());
+  a.addAction("Save");
+  a.addDestructiveAction("Clear all");
+  a.addCancelAction("Cancel");
+  const c = await a.presentAlert();
+  if (c === -1) return;
+  if (c === 1) { if (Keychain.contains(SETTINGS.rulesKey)) Keychain.remove(SETTINGS.rulesKey); return; }
+  const text = a.textFieldValue(0).trim();
+  if (!text) { if (Keychain.contains(SETTINGS.rulesKey)) Keychain.remove(SETTINGS.rulesKey); return; }
+  Keychain.set(SETTINGS.rulesKey, text);
+  const rules = parseRules(text);
+  const lines = text.split(/[\n;]+/).filter((l) => l.trim()).length;
+  if (rules.length < lines) await say("Saved", "Saved, but " + (lines - rules.length) + " line(s) didn't look like \"name = colour\" and were ignored.");
+}
+
+async function inspectPrompt(feeds) {
+  const texts = [];
+  for (let i = 0; i < feeds.length; i++) {
+    let text = null;
+    try { text = await fetchICS(feeds[i].url); } catch (e) {
+      const fm = FileManager.local();
+      if (fm.fileExists(cachePathFor(i))) text = fm.readString(cachePathFor(i));
+    }
+    if (text) texts.push(text);
+  }
+  if (!texts.length) { await say("Inspect feed tags", "Couldn't load the calendar link. Check your connection."); return; }
+  const rules = parseRules(loadRulesText());
+  await say("Feed tags (only shown on this iPhone)", inspectFeeds(texts) + "\n\nPerson colour rules saved: " + rules.length);
+}
+
+async function settingsMenu() {
+  while (true) {
+    const feeds = loadFeeds();
+    if (!feeds.length) { await addLinkPrompt(); if (!loadFeeds().length) return; continue; }
+    const rules = parseRules(loadRulesText());
+    const a = new Alert();
+    a.title = "FamilyWall widget";
+    a.message = feeds.length + " calendar link" + (feeds.length === 1 ? "" : "s") + " saved · " + rules.length + " person colour rule" + (rules.length === 1 ? "" : "s");
+    a.addAction("Show preview");
+    a.addAction("Person colours");
+    a.addAction("Calendar links");
+    a.addAction("Inspect feed tags");
+    a.addCancelAction("Cancel");
+    const c = await a.presentAlert();
+    if (c === -1) { Script.complete(); return "cancel"; }
+    if (c === 0) return;
+    if (c === 1) await rulesPrompt();
+    if (c === 2) await manageLinks();
+    if (c === 3) await inspectPrompt(loadFeeds());
   }
 }
 
@@ -440,26 +740,14 @@ async function run(userConfig) {
 
   const fm = FileManager.local();
   const cachePath = fm.joinPath(fm.cacheDirectory(), SETTINGS.cacheFile);
-  let feedUrl = null;
-  try { if (Keychain.contains(SETTINGS.keychainKey)) feedUrl = normalizeUrl(Keychain.get(SETTINGS.keychainKey)); } catch (e) {}
+  let feeds = loadFeeds();
 
-  // Tapping the widget runs the script in the app: offer setup there.
+  // Tapping the widget runs the script in the app: offer settings there.
   if (!config.runsInWidget && !cfg.__skipPrompt) {
-    if (!feedUrl) {
-      await setupPrompt();
-    } else {
-      const a = new Alert();
-      a.title = "FamilyWall widget";
-      a.message = "Your FamilyWall link is saved on this iPhone.";
-      a.addAction("Show preview");
-      a.addAction("Change or remove link");
-      a.addCancelAction("Cancel");
-      const c = await a.presentAlert();
-      if (c === -1) { Script.complete(); return; }
-      if (c === 1) await setupPrompt();
-    }
-    try { feedUrl = Keychain.contains(SETTINGS.keychainKey) ? normalizeUrl(Keychain.get(SETTINGS.keychainKey)) : null; } catch (e) {}
+    if ((await settingsMenu()) === "cancel") return;
+    feeds = loadFeeds();
   }
+  const rules = parseRules(loadRulesText());
 
   const w = new ListWidget();
   const grad = new LinearGradient();
@@ -482,17 +770,28 @@ async function run(userConfig) {
   let offline = false;
   let events = null;
 
-  if (feedUrl) {
-    let text = null;
-    try {
-      text = await fetchICS(feedUrl);
-      fm.writeString(cachePath, text);
-    } catch (e) {
-      if (fm.fileExists(cachePath)) { text = fm.readString(cachePath); offline = true; }
+  if (feeds.length) {
+    const loaded = [];
+    let anyFailed = false;
+    for (let i = 0; i < feeds.length; i++) {
+      const cp = cachePathFor(i);
+      let text = null;
+      try {
+        text = await fetchICS(feeds[i].url);
+        fm.writeString(cp, text);
+      } catch (e) {
+        anyFailed = true;
+        if (fm.fileExists(cp)) text = fm.readString(cp);
+      }
+      if (text) {
+        const parsed = parseICS(text, SETTINGS.defaultTimeZone);
+        loaded.push({ events: occurrences(parsed, addDays(todayStart, -1), endRange), feedColor: feeds[i].color ? parseColor(feeds[i].color) : null, calColor: parsed.calColor });
+      }
     }
-    if (text) {
-      const parsed = parseICS(text, SETTINGS.defaultTimeZone);
-      events = occurrences(parsed, addDays(todayStart, -1), endRange);
+    offline = anyFailed;
+    if (loaded.length) {
+      assignColors(loaded, rules);
+      events = [].concat(...loaded.map((f) => f.events));
     } else {
       problem = "Couldn't reach FamilyWall and there's no saved copy yet.";
     }
@@ -515,6 +814,13 @@ async function run(userConfig) {
     }
   }
 
+  if (events && !feeds.length) {
+    // iPhone calendar fallback: person rules win, else each event keeps its own calendar colour.
+    for (const ev of events) {
+      const rc = ruleColor(ev, rules);
+      if (rc) ev.colorHex = rc;
+    }
+  }
   if (events) result = prepareGroups(events, now, maxEvents);
 
   // Header
@@ -574,7 +880,7 @@ async function run(userConfig) {
         const bar = row.addStack();
         bar.size = new Size(3, isSmall ? 18 : 22);
         bar.cornerRadius = 1.5;
-        bar.backgroundColor = ev.color || white;
+        bar.backgroundColor = ev.colorHex ? new Color(ev.colorHex) : (ev.color || white);
         row.addSpacer(8);
         const info = row.addStack();
         info.layoutVertically();
@@ -621,4 +927,4 @@ async function run(userConfig) {
   Script.complete();
 }
 
-module.exports = { run, _test: { parseICS, occurrences, prepareGroups, zonedToDate, normalizeUrl } };
+module.exports = { run, _test: { parseICS, occurrences, prepareGroups, zonedToDate, normalizeUrl, parseColor, parseRules, assignColors, ruleColor, inspectFeeds } };
